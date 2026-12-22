@@ -58,7 +58,7 @@ svg.i{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:2;stroke
   <div class="bar"><h1>Dompet gaji</h1><div class="mon"><button id="prev" aria-label="Bulan sebelumnya"><svg class="i" viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button><b id="mon"></b><button id="next" aria-label="Bulan berikutnya"><svg class="i" viewBox="0 0 24 24"><path d="m9 5 7 7-7 7"/></svg></button></div></div>
   <div class="cols">
     <div><p class="sub" id="lbl">Sisa uang bulan ini</p><p class="big" id="sisa">Rp –</p><p class="sub" id="note" role="status">Membuka dompetmu…</p>
-      <div class="acts" id="acts" hidden><button id="gajian" style="background:#c8243d" hidden>Gaji sudah masuk</button><button data-go="atur">Atur pembagian</button><button data-go="geser">Geser jatah</button><button id="csv">Unduh CSV</button><button id="keluar">Keluar</button></div></div>
+      <div class="acts" id="acts" hidden><button id="gajian" style="background:#c8243d" hidden>Gaji sudah masuk</button><button id="geserbln" style="background:#c8243d" hidden></button><button data-go="atur">Atur pembagian</button><button data-go="geser">Geser jatah</button><button id="csv">Unduh CSV</button><button id="keluar">Keluar</button></div></div>
     <div class="wallet"><div id="cards"></div><div class="pocket" id="pocket"></div></div>
   </div>
 </div></header>
@@ -156,6 +156,15 @@ function kini(){const t=today(),b=t.slice(0,7),n=step(b,1);
   return k}
 // Batas tanggal catatan. Selama gaji berikutnya belum masuk, periode berjalan boleh lewat dari perkiraan.
 const batas=m=>{const e=akhir(m),t=today();return[mulai(m),!calc(step(m,1))&&m===kini()&&t>e?t:e]};
+// Gaji yang cair menjelang akhir bulan membiayai bulan berikutnya. Kalau tercatat di bulan yang salah, seluruh isinya bisa dipindah.
+const dekatDepan=(m,d)=>!calc(step(m,1))&&beda(d,ideal(step(m,1)))<beda(ideal(m),d);
+const salahBulan=m=>!!data[m]?.m&&!!calc(m)&&dekatDepan(m,data[m].m);
+function pindahBulan(m,isi){const n=step(m,1);
+  if(!col_||dead||!fresh){toast('Belum tersambung, coba lagi sebentar.');return false}
+  const w=db.batch();w.set(col_.doc('b-'+n),isi);if(data[m])w.delete(col_.doc('b-'+m));
+  const d={...data,[n]:isi};delete d[m];data=d;pindah=false;M=n;render();
+  w.commit().catch(()=>toast('Gagal memindahkan. Muat ulang lalu cek lagi.',null,9000));
+  toast(`Gaji ${tgl(isi.m)} dicatat untuk ${nm(n)}.`);return true}
 // Hitung satu bulan: pos {n nama,i ikon,w warna,j jatah,b sisa bawaan,o urutan}; tx {p pos,n nominal,c catatan,t tanggal,s waktu simpan}
 function calc(m){const d=data[m];if(!d||!d.pos)return null;
   const tx=Object.entries(d.tx||{}).filter(e=>e[1]).map(([id,t])=>({id,...t})).sort((a,b)=>a.t<b.t?1:a.t>b.t?-1:b.s-a.s);
@@ -166,11 +175,13 @@ function calc(m){const d=data[m];if(!d||!d.pos)return null;
 const last=m=>Object.keys(data).filter(k=>k<m&&calc(k)?.pos.length).sort().pop();
 
 const merge=(a,b)=>{const o={...a};for(const k in b)o[k]=b[k]&&typeof b[k]==='object'?merge(o[k]||{},b[k]):b[k];return o};
+// PENTING: di Firestore, {tx:{}} dengan merge:true MENGOSONGKAN tx. Bagian kosong harus dibuang sebelum dikirim.
+const tanpaKosong=o=>Object.fromEntries(Object.entries(o).filter(([,v])=>!(v&&typeof v==='object'&&!Object.keys(v).length)).map(([k,v])=>[k,v&&typeof v==='object'?tanpaKosong(v):v]));
 function write(m,patch){
   if(!col_||dead||(!data[m]&&!fresh)){toast('Belum tersambung, coba lagi sebentar.');return false}
   data={...data,[m]:merge(data[m]||{},patch)};render();
   // merge:true menggabungkan sampai ke tiap catatan, jadi dua HP tidak saling menimpa. Saat offline, Firestore mengirimnya nanti.
-  col_.doc('b-'+m).set(patch,{merge:true}).catch(e=>toast(e.code==='permission-denied'?'Akun ini belum diizinkan di Firestore Rules.':'Gagal menyimpan perubahan terakhir. Muat ulang lalu cek lagi.',null,9000));
+  col_.doc('b-'+m).set(tanpaKosong(patch),{merge:true}).catch(e=>toast(e.code==='permission-denied'?'Akun ini belum diizinkan di Firestore Rules.':'Gagal menyimpan perubahan terakhir. Muat ulang lalu cek lagi.',null,9000));
   return true}
 
 /* Dropdown kecil pengganti popup bawaan browser. <select> tersembunyi tetap menyimpan nilainya. */
@@ -192,7 +203,7 @@ let tt;function toast(s,undo,ms=5000){const t=$('toast'),b=t.lastElementChild;t.
 
 function render(){
   $('mon').textContent=nm(M);const k=calc(M),now=M===kini(),left=now?beda(today(),akhir(M))+1:0,nx=step(M,1);
-  $('gajian').hidden=!(k&&now&&!calc(nx)&&left<=14);
+  const sb=salahBulan(M);$('gajian').hidden=!(k&&now&&!calc(nx)&&left<=14)||sb;$('geserbln').hidden=!sb;$('geserbln').textContent='Pindahkan ke '+nm(nx);
   for(const i of['acts','hist','fab'])$(i).hidden=!k;
   $('lbl').textContent=now?'Sisa uang bulan ini':'Sisa uang '+nm(M);
   if(!ready){$('cards').innerHTML=ghost();$('pocket').innerHTML='<p>Sebentar, datamu sedang diambil.</p>';return}
@@ -203,7 +214,7 @@ function render(){
     const l=last(M);if(l&&!$('g0').value)$('g0').value=dot(data[l].gaji||0);
     return}
   $('sisa').textContent=rp(k.sisa);
-  $('note').textContent=k.sisa<0?'Pengeluaran sudah melebihi uang yang ada.':now?(left>0?`Untuk ${left} hari lagi, ${calc(nx)?'':'perkiraan '}gajian ${tgl(mulai(nx))}`:`Perkiraan gajian ${tgl(ideal(nx))} sudah lewat. Tekan “Gaji sudah masuk” kalau sudah cair.`):`Periode ${tgl(mulai(M))} sampai ${tgl(akhir(M))}`;
+  $('note').textContent=k.sisa<0?'Pengeluaran sudah melebihi uang yang ada.':sb?`Gaji yang masuk ${tgl(data[M].m)} ini untuk kebutuhan ${nm(nx)}. Pindahkan supaya hitungannya sampai gajian ${tgl(ideal(step(nx,1)))}.`:now?(left>0?`Untuk ${left} hari lagi, ${calc(nx)?'':'perkiraan '}gajian ${tgl(mulai(nx))}`:`Perkiraan gajian ${tgl(ideal(nx))} sudah lewat. Tekan “Gaji sudah masuk” kalau sudah cair.`):`Periode ${tgl(mulai(M))} sampai ${tgl(akhir(M))}`;
   $('cards').innerHTML=k.pos.map(p=>`<button class="card" style="background:${col(p)}" data-go="pos" data-id="${esc(p.id)}">${ic(p.i)}<span><b style="display:block">${esc(p.n)}</b><small>pakai ${dot(p.out)} / ${rp(p.cap).replace("Rp ","")}</small></span><span class="r">${p.sisa<0?`<span class="over">lewat ${dot(p.sisa)}</span>`:rp(p.sisa)}</span><span class="meter"><i style="width:${p.cap>0?Math.max(0,Math.min(100,p.sisa/p.cap*100)):0}%"></i></span></button>`).join('');
   $('pocket').innerHTML=`<div class="stats"><div><span>${k.b?'Gaji + sisa lalu':'Gaji'}</span><b>${dot(k.gaji+k.b)}</b></div><div><span>Terpakai</span><b>${dot(k.out)}</b></div><div><span>${k.bebas<0?'Kelebihan bagi':'Belum dibagi'}</span><b>${dot(k.bebas)}</b></div></div>`;
   const f=$('flt'),v=f.value;f.innerHTML='<option value="">Semua pos</option>'+k.pos.map(p=>`<option value="${esc(p.id)}" data-c="${col(p)}">${esc(p.n)}</option>`).join('');f.value=v;if(f.selectedIndex<0)f.value='';ddIsi(f);
@@ -235,9 +246,10 @@ const S={
   init(){chips();tot()},
   read:()=>({m:$('tm').value,orig:arg.orig,gaji:num($('ga').value),rows:readRows(),baru:arg.baru,bawa:$('bawa')?.checked??arg.bawa}),
   save(){const a=this.read(),rows=a.rows.filter(r=>r.n||r.j);
-   if(!a.gaji)return err('Isi dulu nominal gajinya.');const tm=$('tm');if(!a.m||a.m<tm.min||a.m>tm.max)return err(`Tanggal gaji masuk harus antara ${tgl(tm.min)} dan ${tgl(tm.max)}.`);if(!rows.length)return err('Tambahkan minimal satu pos.');if(rows.some(r=>!r.n))return err('Ada pos yang belum punya nama.');
+   if(!a.gaji)return err('Isi dulu nominal gajinya.');const tm=$('tm');const pl=step(M,-1);if(a.m&&calc(pl)&&a.m<=mulai(pl))return err(`Gaji ${tgl(mulai(pl))} sudah tercatat di ${nm(pl)}. Isi tanggal gaji berikutnya, atau pindahkan gaji itu dari halaman ${nm(pl)}.`);if(!a.m||a.m<tm.min||a.m>tm.max)return err(`Tanggal gaji masuk harus antara ${tgl(tm.min)} dan ${tgl(tm.max)}.`);if(!rows.length)return err('Tambahkan minimal satu pos.');if(rows.some(r=>!r.n))return err('Ada pos yang belum punya nama.');
    const pos={},tx={},k=calc(M);rows.forEach((r,o)=>pos[r.id]={n:r.n,i:r.i||'lain',w:r.w|0,j:r.j,b:a.baru&&!a.bawa?0:r.b||0,o});
    for(const p of k?.pos||[])if(!pos[p.id]&&a.orig.includes(p.id)){pos[p.id]=null;for(const t of k.tx)if(t.p===p.id)tx[t.id]=null}
+   if(dekatDepan(M,a.m)&&!k?.tx.some(t=>t.t<a.m&&!(t.id in tx)))return pindahBulan(M,merge(data[M]||{},{gaji:a.gaji,m:a.m,pos,tx}));
    return write(M,{gaji:a.gaji,m:a.m,pos,tx})}},
  catat:{html(a){const k=calc(M),t=a.id&&k.tx.find(t=>t.id===a.id),v=a.v||t||{p:a.p||(k.pos.length===1?k.pos[0].id:''),t:today()<batas(M)[0]?batas(M)[0]:today()>batas(M)[1]?batas(M)[1]:today()};
    return top_(t?'Ubah pengeluaran':'Catat pengeluaran')+`<div class="f"><label for="nom">Nominal</label><div class="money"><span>Rp</span><input id="nom" inputmode="numeric" placeholder="0" value="${v.n?dot(v.n):''}"></div></div>
@@ -284,6 +296,7 @@ document.addEventListener('click',e=>{const b=e.target.closest('button');if(!b)r
   if(b.id==='mulai'){const g=num($('g0').value);if(!g)return $('g0').focus();open_('atur',{gaji:g});return}
   if(b.id==='prev'||b.id==='next'){pindah=true;M=step(M,b.id==='prev'?-1:1);$('g0')?.remove();$('flt').value='';render();return}
   if(b.id==='keluar'){if(!b.dataset.sure){b.dataset.sure=1;b.textContent='Yakin keluar?';setTimeout(()=>{delete b.dataset.sure;b.textContent='Keluar'},4000);return}keluar();return}
+  if(b.id==='geserbln'){pindahBulan(M,data[M]);return}
   if(b.id==='gajian'){pindah=true;M=step(M,1);$('flt').value='';render();open_('atur',{gajian:1});return}
   if(b.id==='csv')csv()});
 const isMoney=e=>e.matches('[inputmode=numeric]');
